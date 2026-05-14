@@ -759,6 +759,24 @@ Problems: throws untyped error; `as User` lies; class for no reason; module-leve
 
 **After — systemic**
 
+Shared utilities (one-time setup; lives in `shared/`):
+
+```ts
+// shared/result.ts
+export type Result<T, E> = { tag: "ok"; value: T } | { tag: "err"; error: E };
+export const ok = <T>(value: T): Result<T, never> => ({ tag: "ok", value });
+export const err = <E>(error: E): Result<never, E> => ({ tag: "err", error });
+
+// shared/safe.ts
+import { ok, err, type Result } from "./result";
+
+export const safeAwait = async <T>(p: Promise<T>): Promise<Result<T, unknown>> => {
+  try { return ok(await p); } catch (cause) { return err(cause); }
+};
+```
+
+Domain types:
+
 ```ts
 // user/types.ts
 import { z } from "zod";
@@ -773,13 +791,15 @@ export type GetUserError =
   | { kind: "not-found"; id: string }
   | { kind: "network"; cause: unknown }
   | { kind: "invalid-response"; cause: unknown };
+```
 
+Service (closure factory, reads top-to-bottom as a linear pipeline of early returns):
+
+```ts
 // user/service.ts
-import { User, GetUserError } from "./types";
-
-type Result<T, E> = { tag: "ok"; value: T } | { tag: "err"; error: E };
-const ok = <T>(value: T): Result<T, never> => ({ tag: "ok", value });
-const err = <E>(error: E): Result<never, E> => ({ tag: "err", error });
+import { User, type GetUserError } from "./types";
+import { ok, err, type Result } from "../shared/result";
+import { safeAwait } from "../shared/safe";
 
 export const makeUserService = (opts: { signal?: AbortSignal } = {}) => {
   const cache = new Map<string, User>();
@@ -788,32 +808,38 @@ export const makeUserService = (opts: { signal?: AbortSignal } = {}) => {
     const cached = cache.get(id);
     if (cached) return ok(cached);
 
-    let res: Response;
-    try {
-      res = await fetch(`/users/${id}`, { signal: opts.signal });
-    } catch (cause) {
-      return err({ kind: "network", cause });
-    }
+    const fetched = await safeAwait(fetch(`/users/${id}`, { signal: opts.signal }));
+    if (fetched.tag === "err") return err({ kind: "network", cause: fetched.error });
+
+    const res = fetched.value;
     if (res.status === 404) return err({ kind: "not-found", id });
     if (!res.ok) return err({ kind: "invalid-response", cause: res.status });
 
-    const body: unknown = await res.json().catch((c) => ({ __err: c }));
-    const parsed = User.safeParse(body);
+    const body = await safeAwait(res.json());
+    if (body.tag === "err") return err({ kind: "invalid-response", cause: body.error });
+
+    const parsed = User.safeParse(body.value);
     if (!parsed.success) return err({ kind: "invalid-response", cause: parsed.error });
 
     cache.set(id, parsed.data);
     return ok(parsed.data);
   };
 
-  const dispose = () => cache.clear();
-
-  return { getUser, dispose };
+  return {
+    getUser,
+    dispose: () => cache.clear(),
+  };
 };
 
 export type UserService = ReturnType<typeof makeUserService>;
 ```
 
-Now: errors are typed and exhaustive; runtime validation guards against schema drift; cache lifetime is tied to the service instance (no module-level state); cancellation supported via `AbortSignal`; the service is a closure factory with a clear `dispose`; types live separately from the function module.
+What changed:
+
+- Reusable `safeAwait` removes inline `try`/`catch` ladders. Every fallible step reads as a single line followed by an early-return guard.
+- The main function is a flat pipeline: each step is a typed `Result`, narrowed once, then continued. No nesting.
+- Errors are typed and exhaustive; runtime validation guards against schema drift; cache lifetime is tied to the service instance (no module-level state); cancellation supported via `AbortSignal`; the service is a closure factory with a clear `dispose`; types live separately from the function module.
+- `import type` used for type-only imports — runtime cost is zero.
 
 ---
 
