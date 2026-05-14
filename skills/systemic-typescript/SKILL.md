@@ -11,6 +11,10 @@ metadata:
 
 A style for writing TS/JS that holds up as code crosses the boundary from **scriptic** (short-lived, single-author, throw-and-retry) into **systemic** (long-running, multi-component, must self-regulate). The patterns below cost little when applied early and prevent painful rewrites when scope grows.
 
+## Provenance
+
+This skill is a **synthesis**. The principles are sourced from external essays; the structure, code samples, and surrounding glue are mine. Where the skill **extends** the source (specific reducer shapes, `assertNever`/`invariant` helpers, certain anti-patterns), it is flagged inline with **(synthesis)**. Where it **simplifies** a nuanced source point, it is flagged with **(simplified — source has nuance)**.
+
 ## Mental model: scriptic vs systemic
 
 - **Scriptic** code is a sequence of steps with a single happy path. Errors get thrown and retried by a human re-running the script. Lifetime is bounded by one invocation. Examples: a build script, a one-off data migration, a glue function inside a larger program.
@@ -50,6 +54,8 @@ Never `throw` for known failure modes. Return a tagged union; let TypeScript exh
 ### The pattern
 
 Define a `Result` type. Use a discriminant tag (commonly `tag`, `_tag`, `kind`, or `type`). Be consistent within a codebase.
+
+> The canonical functional form is `Either<L, R>` (from `fp-ts`) with `Left`/`Right` variants. The `Result<T, E>` form below with `tag: "ok"/"err"` is an equivalent shape using plain TS — pick whichever your codebase already leans toward. `neverthrow`, `effect/Either`, `ts-results`, and `Either` all encode the same idea.
 
 ```ts
 type Result<T, E> =
@@ -129,11 +135,13 @@ async function safeAwait<T>(p: Promise<T>): Promise<Result<T, { kind: "rejected"
 }
 ```
 
-### When throwing is correct
+### When throwing is correct **(synthesis)**
 
-Throw for **true invariant violations** — bugs that should crash the process and be fixed in code. Examples: `assert(node.parent !== null)`, `throw new Error("unreachable")` after exhaustive `switch`, an `assertNever(x: never)` helper. These say "this codepath is reached only if the program is broken." Operations should fail before they corrupt state.
+> The strict position from the source material: **only unknown errors may be thrown**, everything else returns. The expansion below is a pragmatic extension for codebases that already use `assertNever`-style invariant assertions. To follow the strict position, skip this subsection and treat all programmer errors as unrecoverable crashes via your runtime's default behavior.
 
-Helpers to keep around:
+For codebases that lean on assertion helpers: throw for **true invariant violations** — bugs that should crash the process and be fixed in code. Examples: `throw new Error("unreachable")` after exhaustive `switch`, `assertNever(x: never)`. These say "this codepath is reached only if the program is broken." Operations should fail before they corrupt state.
+
+Helpers commonly used for this:
 
 ```ts
 function assertNever(x: never): never {
@@ -244,11 +252,15 @@ Transactions exist while the session does; closing the session drops all referen
 
 ### When a class is genuinely correct
 
-- You need `instanceof` for branching: `if (err instanceof TimeoutError)` in code that catches third-party throws. (Often better solved by mapping to a tagged union at the boundary.)
-- You're implementing an interface the runtime expects to be a class: custom `Error` subclasses, Web Components (`extends HTMLElement`), some ORMs.
-- You need `#privateField` for hard runtime privacy. (Closure `let`s already give logical privacy without enforcement; `#` gives runtime enforcement.)
+The source's stance, narrowly: **classes are appropriate only for actors** — long-running, concurrent entities that act on behalf of someone (services, daemons, workers). And even for actors, **avoid inheritance**: composition handles method-sharing; tagged unions handle polymorphism.
 
-In all these cases, the class should be small and used at the boundary; the rest of the codebase should still be closures.
+Pragmatic extensions **(synthesis)** — situations where a small class is the lowest-friction choice even though closures could express the same:
+
+- Implementing an interface the runtime *requires* to be a class: custom `Error` subclasses (for `instanceof` against framework error filters), Web Components (`extends HTMLElement`), some ORMs.
+- `#privateField` for hard runtime privacy (closure `let`s already give logical privacy; `#` adds runtime enforcement).
+- `instanceof` checks against third-party throws at a boundary — though mapping to a tagged union immediately afterward is usually cleaner.
+
+In all these cases, the class should be small, sit at the boundary, and never grow inheritance. The rest of the codebase should be closures.
 
 ---
 
@@ -440,7 +452,22 @@ B/index.ts → A/index.ts (for A's types)
 
 Now you have a cycle. Cycles in ES modules / Node are silently partial: one of the `require`/`import`s gets an unfinished copy, leading to `undefined` properties at runtime, often after a refactor that worked yesterday.
 
-### The pattern
+### The pattern (canonical)
+
+The source prescribes a specific dependency graph:
+
+```
+Types All  -> Types A
+Types All  -> Types B
+Functions A -> Types All
+Functions B -> Types All
+```
+
+A combined `Types All` module composes per-domain type modules; function modules depend on the combined types, never on each other directly. The meta-rule: **balance separation by domain with separation by pattern** — don't pick only one axis to organize on.
+
+### The pattern (lightweight)
+
+For smaller codebases, a flatter layout achieves the same property — function modules never import each other, only types:
 
 ```
 src/
@@ -455,9 +482,13 @@ src/
     types.ts         // cross-domain types (Money, Currency, Timestamp)
 ```
 
+Rules:
+
 - `types.ts` files have no side effects, no imports of non-type modules.
 - Function modules can freely depend on any `types.ts`.
-- Function modules import other function modules only when one is strictly above the other in a dependency order; never bidirectional.
+- Function modules import other function modules only when one is strictly above the other in dependency order; never bidirectional.
+
+If domain types start to need shared combinations, promote them to a `shared/types.ts` (the canonical `Types All`).
 
 ### Side benefit
 
@@ -566,7 +597,13 @@ const UserId = (s: string): UserId => s as UserId;
 
 ### The rule
 
-Anything that lives longer than a function call — services, daemons, React components with state, workers, queue consumers, WebSocket connections, file watchers — is an async machine. Give it:
+Anything that lives longer than a function call — services, daemons, React components with state, workers, queue consumers, WebSocket connections, file watchers — is an **async machine**: a long-running entity that receives inputs at different paces from different sources (humans, network, disk, other machines) and reacts via internal state changes. Compose machines into a **tree**, each owning a domain, communicating via typed messages, with parent machines responsible for child lifecycles.
+
+### One concrete shape **(synthesis)**
+
+The source describes machines, messaging (brokered and unbrokered), queues, and supervision in general terms but does not prescribe a specific code shape. The XState-style **state-union + message-union + transition function** below is one well-tested encoding that satisfies the principle; other valid encodings include actor frameworks, generator-driven sagas, or hand-rolled event loops. Pick what matches your codebase.
+
+To use the encoding below, give each machine:
 
 1. An explicit **state type** (tagged union).
 2. A typed **message / event input**.
@@ -683,9 +720,9 @@ The job is to reduce complication while accepting complexity. Be honest about wh
 
 ---
 
-## Anti-patterns to flag in review
+## Anti-patterns to flag in review **(synthesis — derived from the principles above)**
 
-Scan for these and either rewrite or push back:
+These are not lifted from the source as a checklist; they are extrapolated from the principles. Scan for them and either rewrite or push back:
 
 - `throw new Error("...")` for an expected failure mode (network down, not found, invalid input) → return a tagged union.
 - `catch (e) { /* swallow */ }` or `catch (e) { console.log(e); }` → handle each known kind, rethrow only if truly unknown.
