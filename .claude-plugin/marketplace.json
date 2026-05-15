@@ -6,15 +6,11 @@
   "plugins": [
     {
       "name": "systemic-typescript",
-      "source": ".",
+      "source": "./plugins/systemic-typescript",
       "description": "TS/JS patterns for code that scales from script to system: throwless errors, closure factories, runtime validation, owner/operator resources, async machine trees.",
       "version": "2.0.0",
       "category": "skill",
-      "tags": [
-        "typescript",
-        "javascript",
-        "patterns"
-      ]
+      "tags": ["typescript", "javascript", "patterns"]
     }
   ]
 }

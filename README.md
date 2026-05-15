@@ -33,14 +33,14 @@ After install, Claude auto-loads the skill when relevant to the task.
 
 ```bash
 git clone https://github.com/hitunes/systemic-typescript-skill.git
-cp -r systemic-typescript-skill/skills/systemic-typescript ~/.claude/skills/
+cp -r systemic-typescript-skill/plugins/systemic-typescript/skills/systemic-typescript ~/.claude/skills/
 ```
 
 ## Install (alternative: per-project)
 
 ```bash
 git clone https://github.com/hitunes/systemic-typescript-skill.git
-cp -r systemic-typescript-skill/skills/systemic-typescript <your-project>/.claude/skills/
+cp -r systemic-typescript-skill/plugins/systemic-typescript/skills/systemic-typescript <your-project>/.claude/skills/
 ```
 
 The skill then only applies inside that project.
@@ -48,13 +48,16 @@ The skill then only applies inside that project.
 ## Layout
 
 ```
-systemic-typescript-skill/
+systemic-typescript-skill/                  # marketplace root
 ├── .claude-plugin/
-│   ├── plugin.json         # plugin manifest
-│   └── marketplace.json    # makes this repo a one-plugin marketplace
-├── skills/
-│   └── systemic-typescript/
-│       └── SKILL.md        # the skill body (self-contained)
+│   └── marketplace.json                    # marketplace manifest
+├── plugins/
+│   └── systemic-typescript/                # the plugin
+│       ├── .claude-plugin/
+│       │   └── plugin.json                 # plugin manifest
+│       └── skills/
+│           └── systemic-typescript/
+│               └── SKILL.md                # the skill body
 ├── README.md
 └── LICENSE
 ```
